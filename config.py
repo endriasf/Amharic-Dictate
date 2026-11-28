@@ -6,7 +6,7 @@ from pathlib import Path
 
 APP_NAME = "AmharicDictate"        # internal id: settings folder, start-up entry, single-instance lock
 APP_TITLE = "Amharic Dictate"      # what people see in windows, menus and messages
-APP_VERSION = "2.4.2"
+APP_VERSION = "2.5.0"
 
 BUNDLED_MODEL = "bundled"     # the speech model packaged inside the installer
 
@@ -86,14 +86,14 @@ DEFAULT_CONFIG = {
     "start_with_windows": False,
     "history_dir": "",           # folder for history.txt; empty = the app's settings folder
     "free_memory_when_idle": True,   # unload the speech model after a while without dictation
-    "free_memory_minutes": 10,
+    "free_memory_minutes": 2,
     "appearance": "system",      # "system" (follow Windows), "dark" or "light"
     "check_updates": True,       # once a day, ask GitHub for the newest version number (no personal data)
     "last_update_check": 0,
     "live_word": True,           # dictating into Microsoft Word: text appears live and corrections sync
     "save_history": False,       # transcripts may contain sensitive information
     "profile": "",               # active voice profile (folder under %APPDATA%\\AmharicDictate\\profiles)
-    "config_version": 8,
+    "config_version": 9,
 }
 
 
@@ -127,6 +127,8 @@ def load_config() -> dict:
         cfg["partial_every_s"] = DEFAULT_CONFIG["partial_every_s"]
     if version < 6:                       # shorter phrases keep the live preview from lagging
         cfg["max_phrase_s"] = DEFAULT_CONFIG["max_phrase_s"]
+    if version < 9 and cfg.get("free_memory_minutes") == 10:   # 2.4.2 default: free memory sooner
+        cfg["free_memory_minutes"] = DEFAULT_CONFIG["free_memory_minutes"]
     if version < 5:                       # full precision measured noticeably more accurate
         cfg["quantize_cpu"] = False
     if bundled_model_dir():               # installed app: always the built-in model (it can't download others)
