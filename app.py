@@ -785,7 +785,7 @@ class App:
         if self._train_win is not None:
             return
         idle = now - getattr(self, "_last_used", now)
-        if idle < 60 * float(self.cfg.get("free_memory_minutes", 10)) or not self.engine.transcribe.loaded:
+        if idle < 60 * float(self.cfg.get("free_memory_minutes", 2)) or not self.engine.transcribe.loaded:
             return
         engine = self.engine
 
