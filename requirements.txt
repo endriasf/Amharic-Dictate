@@ -4,7 +4,7 @@ keyboard
 pyperclip
 pystray
 pillow
-transformers>=5.23.0,<6
+transformers>=5.24.1,<6
 huggingface_hub
 safetensors
 pywin32; sys_platform == "win32"
