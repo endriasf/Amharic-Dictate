@@ -622,6 +622,7 @@ class App:
             # The fast live-preview copy is made after "Ready", in the background: dictation works at once
             # (previews use the main model until the copy is ready, or if it can't be made on this CPU).
             self.engine = DictationEngine(transcriber, self.cfg, self._on_partial, self._on_phrase, None)
+            self.engine.on_replaced = lambda heard, new: self.ui_q.put(("remember", heard, new))
             self._start_preview(self.engine)
             self._last_used = time.time()
             self.apply_my_words()
@@ -984,6 +985,7 @@ class App:
             self.ui_q.put(("status", "● Listening… speak Amharic"))
 
     def _on_text_click(self, e):
+        self._asking = False
         if not (self.engine and self.active):
             return
         if self.cfg["insert"] == "per_phrase":
@@ -1019,6 +1021,14 @@ class App:
             end += 1
         while end > start and committed[end - 1] in "።፣፤፥፦?!":   # keep punctuation after the word
             end -= 1
+        quiet = getattr(self.engine, "quiet", set())
+        for key in [k for k in list(self.engine.alternatives) if " " in k and k not in quiet]:
+            at = committed.find(key)                      # "1,000,000 340": an amount to choose, one word
+            while at >= 0:
+                if at <= off < at + len(key):
+                    start, end = at, at + len(key)
+                    break
+                at = committed.find(key, at + 1)
         if end <= start:
             return
         word = committed[start:end]
@@ -1294,7 +1304,8 @@ class App:
 
     def _tag_words(self):
         alts = self.engine.alternatives if self.engine else {}
-        for word in list(alts)[-200:]:
+        quiet = getattr(self.engine, "quiet", set()) if self.engine else set()
+        for word in [w for w in list(alts)[-200:] if w not in quiet]:
             start = "1.0"
             while True:
                 pos = self.text.search(word, start, stopindex="end")
@@ -1405,9 +1416,53 @@ class App:
             self.engine.undo_replace()
             self.status.config(text="● Listening… speak Amharic")
         else:
+            heard = self.engine.gap_word
             self.engine.fill_gap(option)
             self.status.config(text=f"Replaced with “{option}” — keep talking")
+            self.sugg.pack_forget()
+            self._offer_remember(heard, option)
+            return
         self.sugg.pack_forget()
+
+    def _offer_remember(self, heard, wanted):
+        """After a fix in the box: offer to always make it ("Always change ገርማ to ግርማ?"), or, when a
+        remembered fix was undone by putting the old word back, offer to stop making it."""
+        import tkinter as tk
+        from extras import can_remember
+        from textproc import split_word
+        heard, wanted = split_word((heard or "").strip())[1], split_word((wanted or "").strip())[1]
+        if not heard or not wanted or " " in heard or " " in wanted or heard == wanted:
+            return
+        corrections = self.cfg.setdefault("corrections", {})
+        if corrections.get(wanted) == heard:
+            question, answer = f"Stop changing “{wanted}” to “{heard}”?", ("Stop", lambda: corrections.pop(wanted, None))
+        elif corrections.get(heard) != wanted and can_remember(heard, wanted):
+            question, answer = (f"Always change “{heard}” to “{wanted}”?",
+                                ("Always", lambda: corrections.__setitem__(heard, wanted)))
+        else:
+            return
+        for holder in (self.sugg_chips, self.sugg_actions):
+            for w in holder.winfo_children():
+                w.destroy()
+        self.sugg_title.config(text=question)
+        self._asking = True
+
+        def choose(fn):
+            self._asking = False
+            if fn:
+                fn()
+                try:
+                    save_config(self.cfg)
+                except Exception:
+                    log_error(traceback.format_exc())
+                self.status.config(text="Saved — see Settings → Smart text to change it")
+            self.sugg.pack_forget()
+        for label, fn, color in ((answer[0], answer[1], T.CHIP), ("No", None, T.BTN)):
+            b = tk.Label(self.sugg_actions, text=label, fg=T.on(color), bg=color, font=("Segoe UI", 9),
+                         padx=9, pady=2, cursor="hand2")
+            b.pack(side="left", padx=(0, 5))
+            b.bind("<Button-1>", lambda e, f=fn: choose(f))
+        self.sugg.pack(fill="x", pady=(4, 0), before=self.bar)
 
     def _show(self, status: str, text: str):
         self.status.config(text=status)
@@ -1485,11 +1540,14 @@ class App:
                         self.bar.pack(fill="x", pady=(6, 0))
                     else:
                         self.bar.pack_forget()
+                elif kind == "remember":
+                    self._offer_remember(msg[1], msg[2])
                 elif kind == "pausebtn":
                     self.buttons["pause"].config(text="▶  Resume" if msg[1] else "⏸  Pause")
         except queue.Empty:
             pass
-        if self.sugg.winfo_ismapped() and not (self.engine and self.active and self.engine.replacing):
+        if (self.sugg.winfo_ismapped() and not (self.engine and self.active and self.engine.replacing)
+                and not getattr(self, "_asking", False)):
             self.sugg.pack_forget()
         self._check_profile_update()
         self._check_idle_unload()
@@ -1515,7 +1573,7 @@ def selftest(out_path: str) -> int:
     lines, code = [], 0
     for mod in ("numpy", "torch", "sounddevice", "keyboard", "pyperclip", "pystray", "PIL",
                 "huggingface_hub", "engine", "textproc", "settings_ui", "lmdecode", "voiceprofile",
-                "voice_training", "train_local", "learning", "wordsync", "theme", "cmdspot", "updater", "diagnose", "int8model",
+                "voice_training", "train_local", "learning", "wordsync", "theme", "cmdspot", "updater", "diagnose", "int8model", "extras", "autopunct", "numbercues",
                 "win32com.client", "pythoncom"):
         try:
             __import__(mod)
@@ -1569,7 +1627,10 @@ def selftest(out_path: str) -> int:
     except Exception:
         lines.append("FAIL app windows: " + traceback.format_exc().replace("\n", " | ")); code = 1
     from textproc import finish_phrase
-    ok = finish_phrase("ሁለት መቶ ሰዎች አራት ነጥብ", {}) == "200 ሰዎች።"
+    import autopunct
+    ok = (finish_phrase("ሁለት መቶ ሰዎች አራት ነጥብ", {}) == "200 ሰዎች።"
+          and finish_phrase("አ ሚሊዮን 340 ሺ ብር", {}) == "1,340,000 ብር"
+          and autopunct.closes("ነው"))                         # sentence_endings.txt is bundled
     lines.append(("OK" if ok else "FAIL") + "   text processing"); code |= (not ok)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(f"{APP_TITLE} {APP_VERSION}\n" + "\n".join(lines) + "\n")

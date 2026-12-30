@@ -148,6 +148,100 @@ def open_settings(root, cfg: dict, on_save):
     preview.grid(row=6, column=0, columnspan=2, sticky="we", padx=10, pady=(0, 10))   # right under the size
     fs_update()
 
+    # ---- Smart text: automatic punctuation, fillers, lists, snippets, remembered corrections
+    st = ttk.Frame(nb); nb.add(st, text="Smart text")
+    check(st, 0, "auto_punctuation", "Automatic punctuation: add ። or ? when you pause after a sentence")
+    check(st, 1, "remove_fillers", "Leave out sounds like “እ…”, “ኧ…” and small words said twice (እኔ እኔ)")
+    check(st, 2, "spoken_lists", "Spoken lists: “አንደኛ … ሁለተኛ …” becomes 1. 2. (when you say the second item)")
+
+    class Holder:                     # a list or dict edited here, saved with the other settings
+        def __init__(self, val):
+            self.val = val
+
+        def get(self):
+            return self.val
+
+    snippets = Holder([dict(x) for x in cfg.get("snippets") or []])
+    corrections = Holder(dict(cfg.get("corrections") or {}))
+    v["snippets"], v["corrections"] = (snippets, None), (corrections, None)
+
+    sf = ttk.LabelFrame(st, text="Snippets: say a short cue, get a saved text")
+    sf.grid(row=3, column=0, columnspan=2, sticky="we", padx=10, pady=(8, 4))
+    ttk.Label(sf, text="Say the cue on its own, or in a sentence followed by “አስገባ” (insert).",
+              foreground=T.MUTED, wraplength=440).pack(anchor="w", padx=6)
+    slist = tk.Listbox(sf, height=4, width=60, font=("Ebrima", 10), bg=T.FIELD, fg=T.TEXT, highlightthickness=0)
+    slist.pack(fill="x", padx=6, pady=4)
+
+    def show_snippets():
+        slist.delete(0, "end")
+        for x in snippets.val:
+            slist.insert("end", f"{x['cue']}  →  {x['text'].replace(chr(10), ' ↵ ')}")
+
+    def edit_snippet(index=None):
+        old = snippets.val[index] if index is not None else {"cue": "", "text": ""}
+        d = tk.Toplevel(win)
+        d.title("Snippet")
+        d.transient(win)
+        d.resizable(False, False)
+        ttk.Label(d, text="Cue (what you say)").grid(row=0, column=0, sticky="w", padx=8, pady=(8, 2))
+        cue = tk.StringVar(value=old["cue"])
+        ttk.Entry(d, textvariable=cue, width=40, font=("Ebrima", 11)).grid(row=1, column=0, padx=8, sticky="we")
+        ttk.Label(d, text="Text to put in").grid(row=2, column=0, sticky="w", padx=8, pady=(8, 2))
+        body = tk.Text(d, width=46, height=5, font=("Ebrima", 11), bg=T.FIELD, fg=T.TEXT, insertbackground=T.TEXT)
+        body.insert("1.0", old["text"])
+        body.grid(row=3, column=0, padx=8, sticky="we")
+
+        def ok():
+            item = {"cue": cue.get().strip(), "text": body.get("1.0", "end").rstrip("\n")}
+            if item["cue"] and item["text"].strip():
+                if index is None:
+                    snippets.val.append(item)
+                else:
+                    snippets.val[index] = item
+                show_snippets()
+            d.destroy()
+        row = ttk.Frame(d); row.grid(row=4, column=0, sticky="e", padx=8, pady=8)
+        ttk.Button(row, text="OK", command=ok).pack(side="right", padx=4)
+        ttk.Button(row, text="Cancel", command=d.destroy).pack(side="right")
+        d.grab_set()
+
+    def selected(lb):
+        sel = lb.curselection()
+        return sel[0] if sel else None
+
+    def remove_snippet():
+        i = selected(slist)
+        if i is not None:
+            del snippets.val[i]
+            show_snippets()
+    sb = ttk.Frame(sf); sb.pack(anchor="w", padx=6, pady=(0, 6))
+    ttk.Button(sb, text="Add…", command=edit_snippet).pack(side="left", padx=2)
+    ttk.Button(sb, text="Edit…", command=lambda: selected(slist) is not None and edit_snippet(selected(slist))
+               ).pack(side="left", padx=2)
+    ttk.Button(sb, text="Remove", command=remove_snippet).pack(side="left", padx=2)
+    show_snippets()
+
+    cf = ttk.LabelFrame(st, text="Always corrected")
+    cf.grid(row=4, column=0, columnspan=2, sticky="we", padx=10, pady=4)
+    ttk.Label(cf, text="After you fix a word in the dictation box, the app can offer to always fix it.",
+              foreground=T.MUTED, wraplength=440).pack(anchor="w", padx=6)
+    clist = tk.Listbox(cf, height=4, width=60, font=("Ebrima", 10), bg=T.FIELD, fg=T.TEXT, highlightthickness=0)
+    clist.pack(fill="x", padx=6, pady=4)
+
+    def show_corrections():
+        clist.delete(0, "end")
+        for heard, wanted in sorted(corrections.val.items()):
+            clist.insert("end", f"{heard}  →  {wanted}")
+
+    def remove_correction():
+        i = selected(clist)
+        if i is not None:
+            heard = sorted(corrections.val)[i]
+            corrections.val.pop(heard, None)
+            show_corrections()
+    ttk.Button(cf, text="Remove", command=remove_correction).pack(anchor="w", padx=8, pady=(0, 6))
+    show_corrections()
+
     # ---- Model
     m = ttk.Frame(nb); nb.add(m, text="Speech model")
     if bundled_model_dir():      # installed app: the built-in model only, shown but not changeable

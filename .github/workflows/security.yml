@@ -26,6 +26,11 @@ jobs:
           python -m pip install --upgrade pip setuptools pyinstaller pip-audit
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r requirements.txt
+      - name: Text rules tests (numbers, lists, punctuation, snippets)
+        shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = "utf-8"
+          python -m unittest discover -s tests -v
       - name: Check for known vulnerabilities
         shell: pwsh
         run: |

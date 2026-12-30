@@ -121,8 +121,30 @@ Say these words and the app inserts the mark instead of the words:
 | አዲስ አንቀጽ | New paragraph |
 | ያንን ሰርዝ | Delete the last word |
 
-**Numbers:** spoken numbers become digits. For example ሃያ አራት → 24, ሁለት መቶ ሀምሳ → 250.
-A single small number such as "አንድ ሰው" stays as words.
+**Numbers:** spoken numbers become digits. For example ሃያ አራት → 24, ሁለት መቶ ሀምሳ → 250,
+አንድ ሚሊዮን ሶስት መቶ ሺ ብር → 1,300,000 ብር. A single small number such as "አንድ ሰው" stays as words.
+
+- Long amounts work even when the speech model drops a zero or a word like መቶ or ሺ: the app
+  uses the model's faint hints of those words to rebuild the number. A phrase isn't cut in the
+  middle of an amount.
+- When an amount could mean two things (for example "1,000,000 340"), it is underlined.
+  Click it to choose 1,340,000 or 1,000,340.
+- Click any number to see what was heard before it was changed.
+
+### Smart text
+
+These are on by default; you can turn each one off in Settings → **Smart text**.
+
+- **Automatic punctuation:** when you pause after a word that usually ends a sentence, the app
+  adds **።**, or **?** for a question. Commas are left to you. A mark you say yourself
+  replaces the automatic one.
+- **Fillers left out:** sounds like "እ…", "ኧ…", "እምም", and small words said twice by mistake
+  (እኔ እኔ). Words Amharic doubles on purpose (ቀስ ቀስ, ቶሎ ቶሎ) stay.
+- **Spoken lists:** say "አንደኛ …", pause, "ሁለተኛ …" and you get a numbered list, one item to a
+  line. It starts when you say the second item; "አንደኛ ደረጃ" and similar stay as words.
+- **Snippets:** save a text you use often, such as your address, with a short cue
+  (Settings → Smart text → Add). Say the cue on its own, or say it in a sentence followed by
+  "አስገባ" (insert), and the saved text goes in exactly as you wrote it.
 
 ---
 
@@ -136,6 +158,10 @@ In the dictation box, while you are still dictating:
 - **Click the space between two words:** say the words you want to insert there, or click
   **Join words** to remove the space.
 - **Click a punctuation mark:** remove it, or change it to another mark.
+- **Fix a word once, and the app can always fix it:** after you correct a word, the box may ask
+  "Always change X to Y?". Click **Always** and new dictation gets the correct word. It's only
+  offered for names and other unusual words, not everyday ones. To stop, put the old word back
+  (the app asks to stop), or remove it in Settings → Smart text → Always corrected.
 
 Colours in the box:
 
@@ -220,6 +246,7 @@ Tray icon → **Settings**:
 - Hotkeys and push-to-talk
 - How text is inserted: when you finish (default), after each sentence, or to the clipboard only
 - Spelling check and automatic spelling fixes
+- Smart text: automatic punctuation, fillers, spoken lists, snippets and words always corrected
 - Speech model and performance options
 - Start with Windows
 

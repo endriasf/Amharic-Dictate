@@ -32,6 +32,9 @@ with Inno Setup (`build/installer.iss`). To build locally, install Inno Setup 6 
 | `engine.py` | Model loading, voice detection, live and final transcription, editing state |
 | `lmdecode.py` | Dictionary-guided decoding, volume levelling |
 | `textproc.py` | Voice commands, numbers, dictionary, spell-check, suggestions, My words |
+| `extras.py` | Snippets, filler removal, spoken lists, words always corrected; how a phrase is committed |
+| `autopunct.py`, `sentence_endings.txt` | Automatic ። and ? at pauses |
+| `numbercues.py` | Long numbers read from the model's faint hints of መቶ and ሺ |
 | `voiceprofile.py` | Voice profiles and the per-person LoRA add-on |
 | `voice_training.py` | Voice profiles window (setup reading, training, My words, learning) |
 | `train_local.py` | Trains a voice profile on the user's PC |
@@ -39,6 +42,12 @@ with Inno Setup (`build/installer.iss`). To build locally, install Inno Setup 6 
 | `settings_ui.py`, `config.py` | Settings window and `%APPDATA%\AmharicDictate\config.json` |
 | `tools/train_amharic_ctc.py` | Trains a full speech model (see `cloud/README_CLOUD.md`) |
 | `tools/amharic_asr_benchmark.py` | Compares models on recordings |
+
+## Tests
+`python -m unittest discover -s tests` runs the text-rule tests (numbers, lists, punctuation, snippets,
+fillers, corrections, dictionary). They need only NumPy, and run on every pull request. Most cases come
+from the Amharic Notes iPhone app, where the same rules started; `tests/fixtures/numbers.json` holds model
+probabilities from real recordings (no audio).
 
 ## Train a speech model on a cloud GPU
 See [cloud/README_CLOUD.md](cloud/README_CLOUD.md). The model card template for publishing is
