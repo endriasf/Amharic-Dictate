@@ -6,7 +6,7 @@ from pathlib import Path
 
 APP_NAME = "AmharicDictate"        # internal id: settings folder, start-up entry, single-instance lock
 APP_TITLE = "Amharic Dictate"      # what people see in windows, menus and messages
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 BUNDLED_MODEL = "bundled"     # the speech model packaged inside the installer
 
@@ -72,6 +72,12 @@ DEFAULT_CONFIG = {
     "insert": "on_stop",         # on_stop | per_phrase | clipboard
     "voice_commands": True,
     "numbers_to_digits": True,
+    "auto_punctuation": True,    # ። or ? when you pause after a word that ends a sentence
+    "remove_fillers": True,      # drop እ…, ኧ… and small words said twice by a stumble
+    "spoken_lists": True,        # "አንደኛ … ሁለተኛ …" -> 1. 2.
+    "snippets": [],              # [{"cue": …, "text": …}]: say the cue, get the text
+    "corrections": {},           # {heard: wanted}: words always corrected
+    "held_phrase_s": 12,         # longest phrase while a number is being said (no cut inside it)
     "auto_period": False,
     "spellcheck": True,          # red underline on words that look misspelled
     "autocorrect_spelling": True, # fix sound-alike misspellings using the Amharic dictionary

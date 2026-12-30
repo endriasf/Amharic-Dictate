@@ -9,13 +9,14 @@ import time
 
 import numpy as np
 
-from textproc import (CLOSERS, DELETE_WORD, OPENERS, QUOTE_TOGGLE, autocorrect, clean_text, finish_phrase,
-                      join_phrases)
+from textproc import (CLOSERS, DELETE_WORD, MARKS, OPENERS, QUOTE_TOGGLE, autocorrect, clean_text, ends_in_number,
+                      finish_phrase, join_phrases, with_mark)
 
 GAP_MARK = "▮"                 # shown where new words will be inserted
 SEL_L, SEL_R = "⟦", "⟧"        # wrap the highlighted (clicked) word in the display text
 
 SR = 16000
+PAUSE_S = 0.23           # a pause this long between words can end a sentence (autopunct.py)
 BLOCK = 1600  # 100 ms
 
 
@@ -148,6 +149,9 @@ class Transcriber:
         self.model = None
         self._load_weights()
         self._lock = threading.Lock()
+        self.mend_numbers = False          # read long numbers from the model's hints (main model only)
+        self.last_words, self.last_pauses, self.last_number_alts = [], [], {}
+        self.last_lead_s = self.last_tail_s = 0.0
         self.want_alternatives = False
         self.last_alternatives = {}
         tok = self.processor.tokenizer
@@ -237,6 +241,8 @@ class Transcriber:
                    adapter=adapter if not main.profile_problem else None)
 
     def __call__(self, audio: np.ndarray) -> str:
+        self.last_words, self.last_pauses, self.last_number_alts = [], [], {}
+        self.last_lead_s = self.last_tail_s = 0.0
         if len(audio) < SR // 4:
             return ""
         if self.auto_level:
@@ -276,13 +282,54 @@ class Transcriber:
                     self.last_spot = f"spot error: {e}"
             if self.min_confidence and self.last_confidence < self.min_confidence:
                 return ""
+            text = None
             if self.lm is not None:
                 try:
                     lp = logits[0].float().log_softmax(-1).cpu().numpy()
-                    return clean_text(self.lm.decode(lp, self.last_greedy))
+                    text = clean_text(self.lm.decode(lp, self.last_greedy))
                 except Exception:
-                    pass                                      # fall back to plain decoding
-            return clean_text(self.processor.batch_decode(ids)[0])
+                    text = None                               # fall back to plain decoding
+            if text is None:
+                text = clean_text(self.processor.batch_decode(ids)[0])
+            return self._words_and_numbers(probs.cpu().numpy(), len(audio), text)
+
+    def _words_and_numbers(self, probs, n_samples, text):
+        """Word times for automatic punctuation, and long numbers read from the model's faint hints
+        of መቶ and ሺ (numbercues.py). Sets last_words, last_pauses, last_lead_s, last_tail_s and
+        last_number_alts; returns `text` with the numbers mended."""
+        import numbercues
+        self.last_number_alts, self.last_pauses, self.last_words = {}, [], []
+        self.last_lead_s = self.last_tail_s = 0.0
+        try:
+            frames = probs.shape[0]
+            frame_s = n_samples / SR / max(1, frames)
+            delim = next((i for i, t in self._id2tok.items() if t == "|"), None)
+            words = numbercues.greedy_words(probs.argmax(axis=1), self._id2tok, self._blank, delim)
+            if not words:
+                return text
+            greedy = [w["text"] for w in words]
+            # a pause after a word: from its last letter to the next word's first
+            self.last_pauses = [(words[k + 1]["start"] - words[k]["end"] - 1) * frame_s >= PAUSE_S
+                                for k in range(len(words) - 1)] + [False]
+            self.last_lead_s = words[0]["start"] * frame_s
+            self.last_tail_s = (frames - words[-1]["end"] - 1) * frame_s
+            self.last_words = greedy
+            if self.mend_numbers:
+                pairs = numbercues.mend_numbers(words, probs, frame_s, self._id2tok)
+                mended = [t for t, _ in pairs]
+                if mended != greedy:
+                    # keep each pause with the word it followed (a mended number is one word)
+                    pauses, k = [], 0
+                    for t, alts in pairs:
+                        n = len(alts[0].split(" ")) if alts else 1
+                        k += n
+                        pauses.append(self.last_pauses[min(k, len(self.last_pauses)) - 1])
+                    self.last_pauses, self.last_words = pauses, mended
+                    self.last_number_alts = {t: a for t, a in pairs if a}
+                    text = numbercues.apply_to_text(text, greedy, mended)
+        except Exception:
+            self.last_number_alts = {}
+        return text
 
 
 class DictationEngine:
@@ -300,6 +347,7 @@ class DictationEngine:
         self.on_partial = on_partial
         self.on_phrase = on_phrase
         self.on_speech_start = None
+        self.on_replaced = None              # (word that was clicked, what replaced it)
         self.q: "queue.Queue[np.ndarray]" = queue.Queue()
         self.running = False
         self.committed: list[str] = []
@@ -318,6 +366,7 @@ class DictationEngine:
         self._current = ""                    # preview of the phrase being spoken now
         self._worker = None
         self.alternatives = {}                # word -> model's alternative spellings (unsure words)
+        self.quiet = set()                    # words in `alternatives` that aren't underlined
         if hasattr(transcribe, "want_alternatives"):
             transcribe.want_alternatives = True
         self._history = collections.deque(maxlen=14)   # undo snapshots
@@ -603,7 +652,9 @@ class DictationEngine:
             if self.committed and mark == "።":
                 # a half-heard "አራት ነጥብ" left "4"/"አ" at the end: the button replaces it
                 self.committed[-1] = re.sub(r"\s(?:4|አ|አራ|አራት)$", "", self.committed[-1].rstrip(" "))
-            if self.committed:
+            if self.committed and mark in MARKS:          # one mark per word: the last one chosen
+                self.committed[-1] = with_mark(self.committed[-1].rstrip(" "), mark)
+            elif self.committed:
                 self.committed[-1] = self.committed[-1].rstrip(" ") + mark if mark not in "\n" else self.committed[-1] + mark
             else:
                 self.committed.append(mark)
@@ -653,12 +704,62 @@ class DictationEngine:
             part = part.strip(" ")
             if part:
                 with self._lock:
-                    self.committed.append(part)
                     replaced = self._replacing
+                    heard = self._gap_word
                     if replaced:
+                        self.committed.append(part)
                         self._merge_after()       # gap filled: carry on at the end
-                if not replaced:
+                    else:
+                        part = self._commit_rules(part, first=i == 0)
+                if replaced and heard and self.on_replaced:
+                    try:
+                        self.on_replaced(heard, part)      # e.g. offer to always make this fix
+                    except Exception:
+                        pass
+                if not replaced and part:
                     self.on_phrase(part)
+
+    def _commit_rules(self, text: str, first: bool) -> str:
+        """Add a phrase with the rules that look across phrases (extras.commit_phrase): a late
+        "አስገባ", amounts split by a breath, spoken lists, automatic punctuation."""
+        import extras
+        meta = self._phrase_meta if first else {}
+        before = dict(self.alternatives)
+        added = extras.commit_phrase(self.committed, text, self.alternatives, self.cfg, self._rule_state,
+                                     gap_s=meta.get("gap_s", 9.9), pauses=meta.get("pauses", ()),
+                                     at_pause=meta.get("at_pause", True),
+                                     snippet_at_end=meta.get("snippet_at_end", False))
+        self._quiet_new({k: v for k, v in self.alternatives.items() if before.get(k) != v})
+        return added
+
+    def _quiet_new(self, alts):
+        """Other readings from the text rules (list numbers, amounts, remembered corrections) are
+        offered on click but not underlined; only an amount the app couldn't settle is."""
+        from textproc import is_unsettled_number
+        for word, options in alts.items():
+            if is_unsettled_number(word, options):
+                self.quiet.discard(word)
+            else:
+                self.quiet.add(word)
+
+    def _pauses_for(self, text: str):
+        """Which words of the finished text were followed by a pause, from the model's word times."""
+        import difflib
+        from textproc import fold, split_word
+        heard, pauses = getattr(self.transcribe, "last_words", []), getattr(self.transcribe, "last_pauses", [])
+        words = [w for w in text.replace("\n", " ").split(" ") if w]
+        out = [False] * len(words)
+        if not heard or len(heard) != len(pauses):
+            return out
+        a = [fold(split_word(w)[1]) for w in heard]
+        b = [fold(split_word(w)[1]) for w in words]
+        for tag, a0, a1, b0, b1 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+            if tag == "equal":
+                for k in range(a1 - a0):
+                    out[b0 + k] = pauses[a0 + k]
+            elif a1 > a0 and b1 > b0:
+                out[b1 - 1] = pauses[a1 - 1]      # a changed run: the pause after its last word
+        return out
 
     def _final_loop(self):
         while True:
@@ -667,8 +768,25 @@ class DictationEngine:
                 break
             try:
                 if job[0] == "final":
+                    self.transcribe.mend_numbers = bool(self.cfg.get("numbers_to_digits", True))
                     raw = self._timed(job[1], "final")
-                    text = finish_phrase(raw, self.cfg)
+                    info = {}
+                    text = finish_phrase(raw, self.cfg, info)
+                    meta = job[3] if len(job) > 3 else {}
+                    tr = self.transcribe
+                    self._phrase_meta = {
+                        "at_pause": meta.get("at_pause", True),
+                        # silence before this phrase: the end of the last one, the gap, the start of this one
+                        "gap_s": self._last_tail_s + meta.get("idle_s", 0.0) + getattr(tr, "last_lead_s", 0.0),
+                        "snippet_at_end": info.get("snippet_at_end", False),
+                    }
+                    self._last_tail_s = getattr(tr, "last_tail_s", 0.0)
+                    number_alts = dict(getattr(tr, "last_number_alts", {}) or {})
+                    number_alts.update(info.get("alternatives", {}))
+                    if number_alts:
+                        with self._lock:
+                            self.alternatives.update(number_alts)
+                            self._quiet_new(number_alts)
                     preview_was = self._pending[0][1] if self._pending else ""
                     pid = job[2] if len(job) > 2 else self._seq
                     fixed = {}
@@ -677,8 +795,15 @@ class DictationEngine:
                         with self._lock:
                             self.alternatives.update(alts)
                     before_fix = text
-                    if self.cfg.get("autocorrect_spelling", True) and text:
+                    if self.cfg.get("autocorrect_spelling", True) and text and not info.get("snippet"):
                         text, fixed = autocorrect(text)
+                    if self.cfg.get("corrections") and text and not info.get("snippet"):
+                        import extras
+                        with self._lock:
+                            before = dict(self.alternatives)
+                            text = extras.apply_corrections(text, self.cfg["corrections"], self.alternatives)
+                            self._quiet_new({k: v for k, v in self.alternatives.items() if before.get(k) != v})
+                    self._phrase_meta["pauses"] = self._pauses_for(text)
                     if self.decode_log:
                         try:
                             with open(self.decode_log, "a", encoding="utf-8") as f:
@@ -749,6 +874,8 @@ class DictationEngine:
         self._gap_word = ""
         self._history.clear()
         self.alternatives = {}
+        self.quiet = set()                    # words in `alternatives` that aren't underlined
+        self._rule_state, self._phrase_meta, self._last_tail_s = {}, {}, 0.0
         self._pending.clear()
         self._current = ""
         self.records = []
@@ -781,10 +908,14 @@ class DictationEngine:
         cfg = self.cfg
         silence_blocks = max(1, int(cfg["silence_ms"] / 100))
         max_blocks = int(cfg["max_phrase_s"] * 10)
+        held_blocks = max(max_blocks, int(cfg.get("held_phrase_s", 12) * 10))   # while a number is being said
+        hold_cut = False
+        idle = 0                          # blocks of silence since the last phrase, not part of the next one
         floor = cfg["min_threshold"]
         recent = []                       # last ~10 s of block levels, for the noise floor
         phrase, pre_roll = [], []
         quiet, next_partial = 0, 0.0
+        phrase_idle = 0.0
 
         def best_cut(blocks):
             """Index to split a long phrase: the quietest 100 ms block in the last ~3 s (a gap between words)."""
@@ -795,8 +926,8 @@ class DictationEngine:
             rms = [float(np.sqrt(np.mean(blocks[i] ** 2))) for i in range(lo, hi)]
             return lo + int(np.argmin(rms)) + 1
 
-        def finalize():
-            nonlocal phrase, quiet
+        def finalize(at_pause=True, idle_s=0.0):
+            nonlocal phrase, quiet, hold_cut
             if phrase:
                 with self._lock:
                     pid = self._seq
@@ -804,9 +935,9 @@ class DictationEngine:
                     self._pending.append((pid, self._current))   # keep showing the preview until the final is ready
                     self._current = ""
                     self._in_phrase = False
-                self._jobs.put(("final", np.concatenate(phrase), pid))
+                self._jobs.put(("final", np.concatenate(phrase), pid, {"at_pause": at_pause, "idle_s": idle_s}))
                 self._refresh()
-            phrase, quiet = [], 0
+            phrase, quiet, hold_cut = [], 0, False
 
         while self.running or not self.q.empty():
             try:
@@ -814,11 +945,11 @@ class DictationEngine:
             except queue.Empty:
                 continue
             if block is None:                 # paused: wrap up the current phrase
-                finalize()
+                finalize(True, phrase_idle)
                 pre_roll = []
                 continue
             if isinstance(block, tuple):      # ("punct", mark) from a button: after the current phrase
-                finalize()
+                finalize(True, phrase_idle)
                 self._jobs.put(block)
                 continue
             rms = float(np.sqrt(np.mean(block ** 2)) + 1e-9)
@@ -836,16 +967,20 @@ class DictationEngine:
                 phrase.append(block)
                 quiet = 0 if voiced else quiet + 1
                 if quiet >= silence_blocks:
-                    finalize()
+                    finalize(True, phrase_idle)
                     continue
-                if len(phrase) >= max_blocks:          # long run of speech without a pause
+                # long run of speech without a pause (longer while a number is being said: a cut
+                # inside it would lose part of the amount)
+                if len(phrase) >= (held_blocks if hold_cut else max_blocks):
                     cut = best_cut(phrase)
                     rest = phrase[cut:]
                     phrase = phrase[:cut]
-                    finalize()
-                    phrase = rest
+                    finalize(False, phrase_idle)
+                    phrase, phrase_idle = rest, 0.0
                     continue
             elif voiced:
+                phrase_idle = max(0, idle - len(pre_roll)) * 0.1
+                idle = 0
                 phrase = pre_roll + [block]
                 self._in_phrase = True
                 quiet = 0
@@ -855,12 +990,15 @@ class DictationEngine:
                     except Exception:
                         pass
             else:
+                idle += 1
                 pre_roll = (pre_roll + [block])[-5:]   # keep 500 ms before speech starts
 
             # live preview: only when caught up, and spaced out so it never uses more than ~half the CPU time
             if phrase and time.monotonic() >= next_partial and self.q.qsize() <= 4:
                 t0 = time.monotonic()
-                partial = finish_phrase(self._timed(np.concatenate(phrase), "partial"), {**cfg, "auto_period": False})
+                partial = finish_phrase(self._timed(np.concatenate(phrase), "partial"),
+                                        {**cfg, "auto_period": False, "snippets": []})
+                hold_cut = ends_in_number(partial.split())
                 partial = partial.replace(DELETE_WORD, " ⌫ ")
                 with self._lock:
                     self._current = partial
@@ -868,5 +1006,5 @@ class DictationEngine:
                 took = time.monotonic() - t0
                 next_partial = time.monotonic() + max(cfg["partial_every_s"], took)
 
-        finalize()
+        finalize(True, phrase_idle)
         self.level = 0.0
