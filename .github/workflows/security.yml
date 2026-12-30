@@ -35,7 +35,9 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONIOENCODING = "utf-8"
-          python -m pip_audit --progress-spinner off --skip-editable -f json -o audit.json
+          # Pillow GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): no fixed version yet (Dec 2026). Pillow only opens the
+          # app's own bundled icons. Remove this skip once a fix is released.
+          python -m pip_audit --progress-spinner off --skip-editable -f json -o audit.json --ignore-vuln GHSA-rr9w-vmjp-9cg9
           $code = $LASTEXITCODE
           python tools/audit_summary.py audit.json
           exit $code
