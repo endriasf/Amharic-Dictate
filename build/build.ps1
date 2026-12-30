@@ -23,10 +23,14 @@ if ($env:MODEL_SOURCE) {
 }
 
 $meta = "transformers","tokenizers","huggingface-hub","safetensors","regex","requests","httpx",
-        "packaging","filelock","numpy","tqdm","pyyaml","torch"
+        "packaging","filelock","numpy","tqdm","pyyaml","torch","kernels"
 # only packages that are actually installed (library versions change which ones are needed)
 $meta = $meta | Where-Object { python -c "import importlib.metadata as m; m.distribution('$_')" 2>$null; $LASTEXITCODE -eq 0 }
 $metaArgs = $meta | ForEach-Object { "--copy-metadata"; $_ }
+# newer Transformers (5.27+) load the "kernels" package, which reads data files of its own
+$extraArgs = @()
+python -c "import kernels" 2>$null
+if ($LASTEXITCODE -eq 0) { $extraArgs += "--collect-all", "kernels" }
 
 pyinstaller --noconfirm --clean --windowed `
   --name AmharicDictate `
@@ -49,7 +53,7 @@ pyinstaller --noconfirm --clean --windowed `
   --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes `
   --exclude-module torchvision --exclude-module torchaudio `
   --exclude-module tensorflow --exclude-module jax --exclude-module flax `
-  @metaArgs @modelArgs `
+  @metaArgs @extraArgs @modelArgs `
   app.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
